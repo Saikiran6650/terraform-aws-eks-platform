@@ -1,0 +1,45 @@
+# Terraform working directories and provider caches
+**/.terraform/*
+
+# The lock file SHOULD be committed for root modules so CI resolves the same provider
+# versions a developer did. It is not ignored here.
+
+# State must never be committed. Remote backend only.
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+
+# Variable files may contain account IDs and environment specifics. Commit the .example
+# instead. Environment configuration in this repo lives in variables.tf defaults, which
+# are non-sensitive and reviewable in a pull request.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Plan output contains every value in the diff
+*.tfplan
+tfplan
+plan.txt
+plan.trunc.txt
+
+# Crash logs
+crash.log
+crash.*.log
+
+# Local CLI configuration
+.terraformrc
+terraform.rc
+
+# Credentials and key material
+*.pem
+*.key
+*.p12
+*.pfx
+credentials
+.env
+
+# Editor and OS noise
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

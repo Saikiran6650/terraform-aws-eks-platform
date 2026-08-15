@@ -1,0 +1,108 @@
+name: Terraform
+
+# Composed from github-actions-reusable-workflows.
+#
+# Note there is no smoke test on apply. Unlike the three-tier app, this stack produces a
+# cluster rather than an endpoint — and the thing worth smoke-testing (are the controllers
+# healthy?) is installed by ArgoCD, not by this pipeline. Asserting it here would be
+# checking someone else's work at the wrong moment.
+
+on:
+  pull_request:
+    paths: ["environments/**", "modules/**", ".github/workflows/terraform.yml"]
+  push:
+    branches: [main]
+    paths: ["environments/**", "modules/**", ".github/workflows/terraform.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    uses: Saikiran6650/github-actions-reusable-workflows/.github/workflows/terraform-validate.yml@v1
+    with:
+      working_directories: '["modules/eks-platform", "environments/dev", "environments/prod"]'
+
+  security:
+    uses: Saikiran6650/github-actions-reusable-workflows/.github/workflows/security-scan.yml@v1
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      frameworks: terraform
+
+  plan:
+    needs: [validate, security]
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, prod]
+    uses: Saikiran6650/github-actions-reusable-workflows/.github/workflows/terraform-plan.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      environment: ${{ matrix.environment }}
+      working_directory: environments/${{ matrix.environment }}
+      role_arn: ${{ vars.AWS_PLAN_ROLE_ARN }}
+
+  # Plan-time policy gate. Evaluates the Rego rules from devsecops-pipeline against a real
+  # terraform plan, so a rule about encryption or open ports checks the resource that will
+  # actually be created rather than the HCL that describes it.
+  #
+  # Runs in parallel with `plan` rather than after it: both need the same read-only role and
+  # neither depends on the other's output, so serialising them would only add latency.
+  policy:
+    needs: [validate, security]
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, prod]
+    uses: Saikiran6650/github-actions-reusable-workflows/.github/workflows/terraform-policy.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      environment: ${{ matrix.environment }}
+      working_directory: environments/${{ matrix.environment }}
+      role_arn: ${{ vars.AWS_PLAN_ROLE_ARN }}
+      policy_ref: v1.0.0
+
+  apply-dev:
+    # policy is deliberately NOT in needs: it only runs on pull_request, and a job that
+    # was skipped makes every dependant skip too. The gate is enforced by branch
+    # protection requiring the policy check, which cannot be bypassed by editing this file.
+    needs: [validate, security]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    uses: Saikiran6650/github-actions-reusable-workflows/.github/workflows/terraform-apply.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: dev
+      working_directory: environments/dev
+      role_arn: ${{ vars.AWS_APPLY_ROLE_ARN }}
+
+  apply-prod:
+    needs: [apply-dev]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    uses: Saikiran6650/github-actions-reusable-workflows/.github/workflows/terraform-apply.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      # A cluster upgrade is not reversible in the way an application deploy is: EKS has no
+      # downgrade path. The required reviewer on this Environment is the last point at which
+      # a Kubernetes version bump can be stopped.
+      environment: prod
+      working_directory: environments/prod
+      role_arn: ${{ vars.AWS_APPLY_ROLE_ARN }}
